@@ -8,6 +8,7 @@ const maxRecord = 640;
 
 type Side = 'home' | 'away';
 type Card = 'yellow' | 'red';
+type ReviewOutcome = 'upheld' | 'overturned';
 
 interface Stamp {
   sequence: number;
@@ -19,9 +20,10 @@ export type Action =
   | (Stamp & { kind: 'goal'; side: Side; actor: number; own: boolean })
   | (Stamp & { kind: 'substitute'; side: Side; out: number; into: number })
   | (Stamp & { kind: 'card'; side: Side; actor: number; card: Card })
-  | (Stamp & { kind: 'remark'; text: string });
+  | (Stamp & { kind: 'remark'; text: string })
+  | (Stamp & { kind: 'review'; target: number; outcome: ReviewOutcome });
 
-const codes = ['start','half','resume','finish','goal','substitute','card','remark'] as const;
+const codes = ['start','half','resume','finish','goal','substitute','card','remark','review'] as const;
 export type DecodedMatch = MatchBundle & { fingerprint: string };
 
 export interface MatchBundle {
@@ -43,7 +45,7 @@ function jersey(reader: Reader): number {
   return int(reader.u8(),'jersey',1,99);
 }
 
-function readAction(record: Reader): Action {
+export function readActionRecord(record: Reader): Action {
   const tag = record.u8();
   const kind = codes[tag];
   if (!kind) {
@@ -87,6 +89,15 @@ function readAction(record: Reader): Action {
     case 'remark':
       next = {...base,kind,text:record.note('technical remark')};
       break;
+    case 'review': {
+      const target = int(record.u16(),'reviewed event sequence',1,MAX_EVENTS);
+      const verdict = record.u8();
+      if (verdict > 1) {
+        throw new MatchError('invalid','unknown review outcome',record.offset - 1);
+      }
+      next = {...base,kind,target,outcome:verdict ? 'overturned' : 'upheld'};
+      break;
+    }
   }
   record.finish();
   return next;
@@ -128,6 +139,13 @@ function writeAction(event: Action): Buffer {
       break;
     case 'remark':
       writer.note(event.text,'technical remark');
+      break;
+    case 'review':
+      writer.u16(int(event.target,'reviewed event sequence',1,MAX_EVENTS));
+      if (event.outcome !== 'upheld' && event.outcome !== 'overturned') {
+        throw new MatchError('invalid','unknown review outcome');
+      }
+      writer.u8(event.outcome === 'overturned' ? 1 : 0);
       break;
   }
   return writer.build();
@@ -188,7 +206,7 @@ export function decodeMatch(bytes: Buffer): DecodedMatch {
   const actions: Action[] = [];
   for (let index = 0; index < count; index += 1) {
     const size = int(body.u16(),'record byte count',5,maxRecord);
-    actions.push(readAction(body.sub(size)));
+    actions.push(readActionRecord(body.sub(size)));
   }
   body.finish();
   return { match, recorder, serial, actions, fingerprint:fingerprint.toString('hex') };

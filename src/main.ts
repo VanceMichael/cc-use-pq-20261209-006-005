@@ -27,6 +27,7 @@ const commands = [
   'bench ARCHIVE TEAM',
   'lead ARCHIVE MATCH',
   'qualify ARCHIVE GROUP SLOTS',
+  'quarantine ARCHIVE',
 ];
 
 function print(response: unknown): void {
@@ -163,6 +164,11 @@ async function query(command:string,args:string[]):Promise<boolean> {
     const old=(await evaluate(args[0])).report;
     const update=(await evaluate(args[1])).report;
     print(compareGroups(old,update));
+    return true;
+  }
+  if (command==='quarantine' && args.length===1) {
+    const {report}=await evaluate(args[0]);
+    print({ source:report.fingerprint,quarantine:report.quarantine });
     return true;
   }
   return false;

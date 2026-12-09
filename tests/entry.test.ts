@@ -5,8 +5,31 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { first, league, packet, second, starting, third } from '../examples/sample.js';
+import { encodeMatch, type MatchBundle } from '../src/bundle/match.js';
+import { digest } from '../src/bundle/wire.js';
 import { decodeArchive, encodeArchive } from '../src/bundle/archive.js';
 import { boundedFile, saveResult } from '../src/desk/files.js';
+
+function recheck(data:Buffer):Buffer {
+  const body=data.subarray(0,-32);
+  return Buffer.concat([body,digest(body)]);
+}
+
+function corruptRecordAt(bundle:MatchBundle,sequence:number,delta:number):Buffer {
+  const original=encodeMatch(bundle);
+  let offset=10+bundle.match.length+1+bundle.recorder.length+1+4+2;
+  for (const action of bundle.actions) {
+    const size=original.readUInt16LE(offset);
+    const start=offset+2;
+    const end=start+size;
+    if (action.sequence===sequence) {
+      original[Math.min(start+delta,end-1)]^=0xff;
+      return recheck(original);
+    }
+    offset=end;
+  }
+  throw new Error(`sequence ${sequence} not found`);
+}
 
 async function workspace(t:TestContext) {
   const folder=await mkdtemp(join(tmpdir(),'pitch-ledger-'));
@@ -156,4 +179,55 @@ test('file helpers bound reads and finish or clean a staged replacement',async t
   const verified=decodeArchive(await boundedFile(f.edit,archive.length));
   assert.equal(verified.packets.length,2);
   assert.equal(verified.fingerprint,archive.subarray(-32).toString('hex'));
+});
+
+test('quarantine classifies damaged segments and the briefing keeps provenance without confirmed points',async t=>{
+  const f=await workspace(t);
+  const help=cli(['--help']);
+  assert.ok(help.commands.includes('quarantine ARCHIVE'));
+  const damaged=corruptRecordAt(first,2,6);
+  await writeFile(f.third,damaged);
+  cli(['archive',f.schedule,f.archive,f.second,f.third]);
+  const held=cli(['quarantine',f.archive]);
+  assert.equal(held.quarantine.length,1);
+  assert.equal(held.quarantine[0].fixture,'creek-bay');
+  assert.equal(held.quarantine[0].defects[0].impact,'score');
+  assert.equal(held.quarantine[0].repairedBy,null);
+  const board=cli(['group',f.archive,'a']);
+  assert.deepEqual(board.coverage.blocked,['creek-bay']);
+  assert.equal(board.matches[0].scoreConfirmed,false);
+  const briefing=cli(['players',f.archive,'creek-bay']);
+  assert.equal(briefing.scoreConfirmed,false);
+  assert.equal(briefing.defects[0].sequence,2);
+  // Verified cards stay available even while the score is unconfirmed.
+  const cards=cli(['discipline',f.archive,'a']);
+  assert.equal(cards.records[0].player,'bay-2');
+  assert.equal(cards.unconfirmed.length,0);
+  // A repair packet on another device serial supersedes the quarantined data.
+  await writeFile(f.edit,packet({...first,serial:33}));
+  cli(['archive',f.schedule,f.archive,f.second,f.third,f.edit]);
+  const repaired=cli(['quarantine',f.archive]);
+  assert.notEqual(repaired.quarantine[0].repairedBy,null);
+  const score=cli(['score-at',f.archive,'creek-bay','481']);
+  assert.equal(score.scoreConfirmed,true);
+  assert.deepEqual(score.score,[2,1]);
+});
+
+test('remark-only damage still admits the confirmed result and marks the optional gap',async t=>{
+  const f=await workspace(t);
+  const withRemark:MatchBundle={...first,actions:[
+    ...first.actions.slice(0,3),
+    {sequence:4,second:200,kind:'remark',text:'裁判附注'},
+    ...first.actions.slice(3).map(a=>({...a,sequence:a.sequence+1})),
+  ]};
+  await writeFile(f.third,corruptRecordAt(withRemark,4,6));
+  cli(['archive',f.schedule,f.archive,f.second,f.third]);
+  const held=cli(['quarantine',f.archive]);
+  assert.equal(held.quarantine[0].defects[0].impact,'remark');
+  const board=cli(['group',f.archive,'a']);
+  assert.equal(board.rows.find((r:{team:string})=>r.team==='creek').points,4);
+  assert.deepEqual(board.coverage.final,['creek-bay','pine-creek']);
+  const briefing=cli(['players',f.archive,'creek-bay']);
+  assert.equal(briefing.remarkOnlyDamage,true);
+  assert.equal(briefing.scoreConfirmed,true);
 });

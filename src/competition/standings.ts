@@ -42,7 +42,9 @@ function results(league: League, matchReports: Map<string,MatchView>): FixtureRe
   const complete: FixtureResult[] = [];
   for (const fixture of league.fixtures) {
     const report = matchReports.get(fixture.id);
-    if (report?.phase === 'finished') {
+    // A finished match whose scoring evidence is damaged stays visible in the
+    // technical briefing but cannot award confirmed group points.
+    if (report?.phase === 'finished' && report.scoreConfirmed) {
       complete.push({ fixture,report });
     }
   }
@@ -71,19 +73,21 @@ export function standings(league: League, matchReports: Map<string,MatchView>): 
 }
 
 export function groupCoverage(league: League, reports: Map<string,MatchView>) {
-  const groups = new Map<string,{ group:string; total:number; pending:string[]; ongoing:string[]; final:string[] }>();
+  const groups = new Map<string,{ group:string; total:number; pending:string[]; ongoing:string[]; final:string[]; blocked:string[] }>();
   const identifiers = new Map(league.teams.map(t=>[t.id,t.group]));
   for (const team of league.teams) {
     if (!groups.has(team.group)) {
-      groups.set(team.group,{group:team.group,total:0,pending:[],ongoing:[],final:[]});
+      groups.set(team.group,{group:team.group,total:0,pending:[],ongoing:[],final:[],blocked:[]});
     }
   }
   for (const fixture of league.fixtures) {
     const info = groups.get(identifiers.get(fixture.home)!)!;
     const view = reports.get(fixture.id);
     info.total += 1;
-    if (view?.phase === 'finished') {
+    if (view?.phase === 'finished' && view.scoreConfirmed) {
       info.final.push(fixture.id);
+    } else if (view?.phase === 'finished') {
+      info.blocked.push(fixture.id);
     } else if (view) {
       info.ongoing.push(fixture.id);
     } else {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { first, league, packet, second, starting, third } from '../examples/sample.js';
+import { first, league, packet, reviewed, second, starting, third } from '../examples/sample.js';
 import { type Action } from '../src/bundle/match.js';
 import { parseLeague } from '../src/competition/register.js';
 import { audit, compareGroups, matchTimeline } from '../src/desk/ledger.js';
@@ -216,4 +216,21 @@ test('cards from a still-open match remain in the preview but do not enter the g
   assert.equal(after.omitted.length,0);
   assert.equal(after.records[0].warnings.length,2);
   assert.throws(()=>discipline(report,'unknown'),/group is unknown/);
+});
+
+test('the reviewed sample withdraws the overturned goal and retains the later own goal',()=>{
+  const result=audit(league,[packet(reviewed)]);
+  const match=result.matches[0];
+  assert.deepEqual(match.score,[0,1]);
+  assert.deepEqual(match.annulled,[2]);
+  assert.equal(match.events[1].annulled,true);
+  assert.equal(match.events[3].applied,undefined);
+  // The surviving card still enters the disciplinary record.
+  const cards=discipline(result,'a');
+  assert.equal(cards.records[0].warnings.length,1);
+  // Points follow the corrected scoreline: home lost the revised match.
+  assert.equal(result.standings.find(r=>r.team==='creek')?.points,0);
+  const review=result.matches[0].events.find(e=>e.action.kind==='review')!;
+  assert.equal(review.reviewOutcome,'overturned');
+  assert.equal(review.target,2);
 });

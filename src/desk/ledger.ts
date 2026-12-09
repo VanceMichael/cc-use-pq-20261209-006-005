@@ -1,8 +1,17 @@
-import { decodeMatch } from '../bundle/match.js';
 import { digest, MatchError } from '../bundle/wire.js';
 import { admission, parseLeague } from '../competition/register.js';
 import { play, type MatchView } from '../competition/play.js';
+import { recoverMatch, type RecoveredMatch } from '../bundle/recover.js';
 import { groupCoverage, standings } from '../competition/standings.js';
+
+export interface QuarantinedPacket {
+  fixture: string;
+  device: string;
+  serial: number;
+  fingerprint: string;
+  defects: RecoveredMatch['defects'];
+  repairedBy: string | null;
+}
 
 export function audit(catalogue: unknown, packets: Buffer[]) {
   const league = parseLeague(catalogue);
@@ -11,10 +20,13 @@ export function audit(catalogue: unknown, packets: Buffer[]) {
   }
   const reports = new Map<string,MatchView>();
   const identifiers = new Map<string,string>();
+  const quarantined = new Map<string,QuarantinedPacket>();
   let duplicates = 0;
   let admittedEvents = 0;
   for (const bytes of packets) {
-    const decoded = decodeMatch(bytes);
+    // Every member gets fault-isolated recovery: intact bundles verify exactly
+    // as before, while one damaged record no longer discards the other records.
+    const decoded = recoverMatch(bytes);
     const fixture = admission(league,decoded);
     const identifier = decoded.recorder + ':' + decoded.serial;
     const seen = identifiers.get(identifier);
@@ -25,20 +37,45 @@ export function audit(catalogue: unknown, packets: Buffer[]) {
       duplicates += 1;
       continue;
     }
-    if (reports.has(fixture.id)) {
-      throw new MatchError('conflict',`fixture ${fixture.id} has multiple distinct match logs`);
+    const existing = reports.get(fixture.id);
+    const held = quarantined.get(fixture.id);
+    if (decoded.defects.length === 0) {
+      if (existing && !held) {
+        throw new MatchError('conflict',`fixture ${fixture.id} has multiple distinct match logs`);
+      }
+      if (held) {
+        // A correct later packet repairs a quarantined fixture. The damaged
+        // bytes stay on record instead of being silently treated as empty.
+        held.repairedBy = decoded.fingerprint;
+      }
+      identifiers.set(identifier,decoded.fingerprint);
+      admittedEvents += decoded.actions.length;
+      if (admittedEvents > 30_000) {
+        throw new MatchError('capacity','league review exceeds the supported event count');
+      }
+      const evaluated = play(league,fixture,decoded);
+      reports.set(fixture.id,evaluated);
+      continue;
     }
+    if (existing || held) {
+      throw new MatchError('conflict',`fixture ${fixture.id} already has accepted evidence; damaged duplicate needs manual review`);
+    }
+    identifiers.set(identifier,decoded.fingerprint);
     admittedEvents += decoded.actions.length;
     if (admittedEvents > 30_000) {
       throw new MatchError('capacity','league review exceeds the supported event count');
     }
     const evaluated = play(league,fixture,decoded);
     reports.set(fixture.id,evaluated);
-    identifiers.set(identifier,decoded.fingerprint);
+    quarantined.set(fixture.id,{
+      fixture:fixture.id,device:decoded.recorder,serial:decoded.serial,
+      fingerprint:decoded.fingerprint,defects:decoded.defects,repairedBy:null,
+    });
   }
   const matches = [...reports.values()].sort((a,b)=>a.fixture.localeCompare(b.fixture));
-  const fingerprint = digest(JSON.stringify([league,matches.map(m=>m.fingerprint)])).toString('hex');
+  const fingerprint = digest(JSON.stringify([league,matches.map(m=>[m.fingerprint,m.defects,m.annulled])])).toString('hex');
   return { title:league.title,fingerprint,duplicates,matches,
+    quarantine:[...quarantined.values()].sort((a,b)=>a.fixture.localeCompare(b.fixture)),
     standings:standings(league,reports),coverage:groupCoverage(league,reports) };
 }
 
@@ -52,7 +89,8 @@ export function matchTimeline(report: LedgerReport, id: string, after: number, u
   const events = match.events.filter(e=>after <= e.action.sequence && e.action.sequence <= upto);
   const entryScore = match.events.findLast(e=>e.action.sequence < after)?.score ?? [0,0];
   const exitScore = events.at(-1)?.score ?? entryScore;
-  return { fixture:match.fixture,source:match.fingerprint,phase:match.phase,after,upto,entryScore,exitScore,events };
+  return { fixture:match.fixture,source:match.fingerprint,phase:match.phase,after,upto,entryScore,exitScore,
+    scoreConfirmed:match.scoreConfirmed,defects:match.defects,events };
 }
 
 export function compareGroups(before: LedgerReport, after: LedgerReport) {

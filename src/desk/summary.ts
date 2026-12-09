@@ -29,6 +29,7 @@ export function discipline(report:LedgerReport,group?:string) {
   const permitted=new Set(report.standings.filter(row=>group===undefined || row.group===group).map(row=>row.team));
   const recorded=new Map<string,CautionRecord>();
   const omitted:string[]=[];
+  const unconfirmed:{fixture:string;reasons:string[]}[]=[];
   for (const match of report.matches) {
     if (match.phase!=='finished') {
       if (match.lineups.some(side=>permitted.has(side.team))) {
@@ -36,9 +37,20 @@ export function discipline(report:LedgerReport,group?:string) {
       }
       continue;
     }
-    const cautions=new Set<string>();
+    if (!match.disciplineConfirmed) {
+      // Verified discipline stays queryable; only matches whose card evidence
+      // itself is damaged move to the unconfirmed list.
+      unconfirmed.push({fixture:match.fixture,
+        reasons:match.defects.filter(d=>d.impact==='discipline'||d.impact==='review')
+          .map(d=>`${d.impact}:${d.reason}`)});
+      continue;
+    }
     for (const [index,view] of match.events.entries()) {
       if (view.action.kind!=='card' || !view.player || !view.team || !permitted.has(view.team)) {
+        continue;
+      }
+      if (view.annulled) {
+        // An overturned sanction leaves no evidence on the record.
         continue;
       }
       const id=view.team+'/'+view.player;
@@ -50,17 +62,18 @@ export function discipline(report:LedgerReport,group?:string) {
       const detail=evidence(match,index);
       if (view.action.card==='yellow') {
         record.warnings.push(detail);
-        if (cautions.has(id)) {
+        // view.dismissing was recorded by the engine when this caution was the
+        // second yellow; an earlier overturned caution keeps that flag valid.
+        if (view.dismissing) {
           record.dismissals.push({...detail,cause:'second-yellow'});
         }
-        cautions.add(id);
       } else {
         record.dismissals.push({...detail,cause:'red'});
       }
     }
   }
   return { report:report.fingerprint,records:[...recorded.values()].sort((a,b)=>
-    a.team.localeCompare(b.team)||a.player.localeCompare(b.player)),omitted };
+    a.team.localeCompare(b.team)||a.player.localeCompare(b.player)),omitted,unconfirmed };
 }
 
 interface GoalDetail {
@@ -70,6 +83,7 @@ interface GoalDetail {
   sequence:number;
   benefited:string;
   own:boolean;
+  confirmed:boolean;
 }
 
 function collectGoals(report:LedgerReport,league:League,team:string):GoalDetail[] {
@@ -77,8 +91,9 @@ function collectGoals(report:LedgerReport,league:League,team:string):GoalDetail[
   return report.matches.filter(match=>fixtures.has(match.fixture) && match.phase==='finished')
     .flatMap(match=>match.events.flatMap(view=>{
       const action=view.action;
-      return action.kind==='goal' ? [{ fixture:match.fixture,score:view.score,second:action.second,
-        sequence:action.sequence,benefited:view.awarded!,own:action.own }] : [];
+      return action.kind==='goal' && !view.annulled ? [{ fixture:match.fixture,score:view.score,second:action.second,
+        sequence:action.sequence,benefited:view.awarded!,own:action.own,
+        confirmed:match.scoreConfirmed }] : [];
     }));
 }
 
@@ -94,9 +109,14 @@ export function teamReview(report:LedgerReport,catalogue:unknown,teamValue:strin
   const fixtures=scheduled.map(f=>{
     const found=reported.get(f.id);
     const index=f.home===team?0:1;
+    const finished=found?.phase==='finished';
     return { fixture:f.id,opponent:index===0?f.away:f.home,atHome:index===0,
-      result:found?.phase==='finished' ? [found.score[index],found.score[1-index]] : null,
-      stage:found?.phase ?? 'scheduled',evidence:found?.fingerprint ?? null };
+      result:finished && found.scoreConfirmed ? [found.score[index],found.score[1-index]] : null,
+      provisionalScore:finished && !found.scoreConfirmed ? [found.score[index],found.score[1-index]] : null,
+      stage:found?.phase ?? 'scheduled',evidence:found?.fingerprint ?? null,
+      scoreConfirmed:found ? found.scoreConfirmed : null,
+      disciplineConfirmed:found ? found.disciplineConfirmed : null,
+      defects:found?.defects ?? [] };
   });
   return { team,row,source:report.fingerprint,fixtures,goals:collectGoals(report,league,team) };
 }
@@ -143,7 +163,8 @@ export function leadWindows(report:LedgerReport,catalogue:unknown,fixtureValue:s
     const [a,b]=piece.home;
     totals[a===b?'level':a>b?'home':'away']+=piece.duration;
   }
-  return { fixture:fixture.id,source:match.fingerprint,teams:[fixture.home,fixture.away],segments,totals };
+  return { fixture:fixture.id,source:match.fingerprint,teams:[fixture.home,fixture.away],
+    scoreConfirmed:match.scoreConfirmed,defects:match.defects,segments,totals };
 }
 
 export function benchEvidence(report:LedgerReport,idValue:string) {
@@ -168,7 +189,8 @@ export function benchEvidence(report:LedgerReport,idValue:string) {
           into:view.incoming,score:view.score }];
       });
       return [{ fixture:match.fixture,phase:match.phase,packet:match.fingerprint,remainingOnPitch:selection.active,
-        dismissed:selection.released,exchanges }];
+        dismissed:selection.released,exchanges,scoreConfirmed:match.scoreConfirmed,
+        disciplineConfirmed:match.disciplineConfirmed,defects:match.defects }];
     }),
   };
 }

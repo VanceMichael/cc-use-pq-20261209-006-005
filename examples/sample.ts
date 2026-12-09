@@ -43,6 +43,17 @@ export const third:MatchBundle = { match:'bay-pine',recorder:'field-one',serial:
   { sequence:3,second:300,kind:'half' },{ sequence:4,second:300,kind:'resume' },
   { sequence:5,second:600,kind:'finish' },
 ]};
+/** A referee review overturns the first goal, so the finished match ends 1-2. */
+export const reviewed:MatchBundle = { match:'creek-bay',recorder:'field-one',serial:3,actions:[
+  { sequence:1,second:0,kind:'start' },
+  { sequence:2,second:34,kind:'goal',side:'home',actor:1,own:false },
+  { sequence:3,second:120,kind:'card',side:'away',actor:2,card:'yellow' },
+  { sequence:4,second:150,kind:'review',target:2,outcome:'overturned' },
+  { sequence:5,second:310,kind:'half' },
+  { sequence:6,second:310,kind:'resume' },
+  { sequence:7,second:481,kind:'goal',side:'home',actor:3,own:true },
+  { sequence:8,second:610,kind:'finish' },
+]};
 export function packet(bundle:MatchBundle=first):Buffer {
   return encodeMatch(structuredClone(bundle));
 }

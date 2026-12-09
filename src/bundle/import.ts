@@ -37,6 +37,11 @@ function action(value: unknown,index: number): Action {
         into:int(data.into,'incoming jersey',1,99)};
     case 'remark':
       return {...base,kind,text:name(data.text,'technical remark',512)};
+    case 'review':
+      if (data.outcome !== 'upheld' && data.outcome !== 'overturned') {
+        throw new MatchError('invalid','review outcome must be upheld or overturned');
+      }
+      return {...base,kind,target:int(data.target,'reviewed event sequence',1,MAX_EVENTS),outcome:data.outcome};
     default:
       throw new MatchError('invalid','unknown match event');
   }

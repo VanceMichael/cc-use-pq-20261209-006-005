@@ -42,6 +42,9 @@ function record(side: TeamView, view: EventView): void {
     leave(side,view.outgoing!,second);
     enter(side,view.incoming!,view.team!,second,false);
   } else if (action.kind === 'goal') {
+    if (view.annulled) {
+      return;
+    }
     const stat = side.playerStats.get(view.player!)!;
     if (action.own) {
       stat.ownGoals += 1;
@@ -50,6 +53,10 @@ function record(side: TeamView, view: EventView): void {
     }
   } else if (action.kind === 'card') {
     const stat = side.playerStats.get(view.player!)!;
+    if (view.annulled) {
+      // An overturned sanction leaves no yellow/red on the player's record.
+      return;
+    }
     if (action.card === 'yellow') {
       stat.yellow += 1;
     }
@@ -58,6 +65,12 @@ function record(side: TeamView, view: EventView): void {
       leave(side,view.player!,second);
     } else {
       side.cautioned.add(view.player!);
+    }
+  } else if (action.kind === 'review') {
+    if (view.annulled && view.reactivated) {
+      // Reinstate a player sent off by a card the referee later overturned.
+      side.active.set(view.reactivated,second);
+      side.cautioned.delete(view.reactivated);
     }
   }
 }
@@ -85,6 +98,9 @@ export function technical(catalogue: unknown, match: MatchView) {
     }
   }
   return { fixture:fixture.id,fingerprint:match.fingerprint,phase:match.phase,
+    verified:match.verified,scoreConfirmed:match.scoreConfirmed,
+    disciplineConfirmed:match.disciplineConfirmed,remarkOnlyDamage:match.remarkOnlyDamage,
+    annulled:match.annulled,defects:match.defects,
     players:[...views.values()].flatMap(x=>[...x.playerStats.values()]).sort((a,b)=>
       a.team.localeCompare(b.team)||a.player.localeCompare(b.player)) };
 }
@@ -98,5 +114,6 @@ export function scoreAt(report: LedgerReport, match: string, value: number) {
   const current = source.events.findLast(row=>row.action.second<=second);
   return { fixture:source.fixture,source:source.fingerprint,second,
     phase:current?.phase ?? 'scheduled',score:current?.score ?? [0,0],
+    scoreConfirmed:source.scoreConfirmed,defects:source.defects,
     events:source.events.filter(row=>row.action.second===second) };
 }

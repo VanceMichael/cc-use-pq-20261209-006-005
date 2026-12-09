@@ -35,5 +35,6 @@ export function qualification(report:LedgerReport,groupValue:string,slotsValue:n
   return { group,slots,source:report.fingerprint,complete:coverage.allFinal,
     definite:coverage.allFinal ? prospective.definite : [],
     projected:coverage.allFinal ? [] : prospective.definite,
-    tied:prospective.tied,open:prospective.open,pending:[...coverage.ongoing,...coverage.pending] };
+    tied:prospective.tied,open:prospective.open,
+    pending:[...coverage.ongoing,...coverage.pending,...coverage.blocked] };
 }
